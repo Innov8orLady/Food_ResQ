@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import api from '../../services/api';
 import StatusBadge from '../../components/StatusBadge';
+import { useNotifications } from '../../context/NotificationContext';
 import { CalendarCheck, Phone, CheckCircle2, XCircle, Clock } from 'lucide-react';
 
 export default function ClaimsPickupPage() {
+  const { refresh: refreshNotifications } = useNotifications();
   const [claims, setClaims] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -27,6 +29,7 @@ export default function ClaimsPickupPage() {
   const handleUpdateStatus = async (claimId, newStatus) => {
     try {
       await api.put('/claims/' + claimId, { status: newStatus });
+      refreshNotifications();
       fetchClaims();
     } catch (e) {
       alert("Failed to update status");

@@ -10,12 +10,84 @@ import {
 
 export default function Navbar() {
   const { user, logout } = useAuth();
-  const { notifications, unreadCount, markAsRead } = useNotifications();
+  const { notifications, unreadCount, markAsRead, markAllAsRead, refresh } = useNotifications();
   const [showNotifs, setShowNotifs] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
+
+  const toggleNotifications = () => {
+    if (!showNotifs) {
+      refresh();
+    }
+    setShowNotifs(prev => !prev);
+  };
+
+  const getTypeBadge = (type) => {
+    switch (type) {
+      case 'claim': return { label: 'Claimed', cls: 'bg-indigo-100 text-indigo-700' };
+      case 'food':
+      case 'match': return { label: 'Available Food', cls: 'bg-emerald-100 text-emerald-700' };
+      case 'expiry': return { label: 'Urgent Food', cls: 'bg-amber-100 text-amber-800' };
+      case 'pickup': return { label: 'Pickup', cls: 'bg-sky-100 text-sky-700' };
+      case 'confirmation': return { label: 'Update', cls: 'bg-teal-100 text-teal-700' };
+      default: return { label: 'Alert', cls: 'bg-slate-100 text-slate-600' };
+    }
+  };
+
+  const renderNotifDropdown = (widthClass = 'w-80') => (
+    <div className={`absolute right-0 mt-2 ${widthClass} bg-white rounded-2xl shadow-xl border border-slate-200 p-3 z-50`}>
+      <div className="flex items-center justify-between pb-2 border-b border-slate-100 mb-2">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Notifications</span>
+          <span className="text-[11px] text-emerald-600 font-semibold">{unreadCount} unread</span>
+        </div>
+        {unreadCount > 0 && (
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); markAllAsRead(); }}
+            className="text-[11px] font-semibold text-emerald-600 hover:text-emerald-700 hover:underline cursor-pointer"
+          >
+            Mark all read
+          </button>
+        )}
+      </div>
+      <div className="max-h-72 overflow-y-auto space-y-2">
+        {notifications.length === 0 ? (
+          <p className="text-xs text-slate-400 py-4 text-center">No notifications yet.</p>
+        ) : (
+          notifications.slice(0, 12).map((n) => {
+            const badge = getTypeBadge(n.type);
+            return (
+              <div
+                key={n._id || n.id}
+                onClick={() => {
+                  if (!n.isRead) markAsRead(n._id || n.id);
+                  if (n.link) navigate(n.link);
+                  setShowNotifs(false);
+                }}
+                className={`p-2.5 rounded-xl cursor-pointer text-xs transition-colors ${
+                  n.isRead ? 'bg-slate-50 hover:bg-slate-100' : 'bg-emerald-50/80 border border-emerald-200/80 hover:bg-emerald-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${badge.cls}`}>{badge.label}</span>
+                  {n.createdAt && (
+                    <span className="text-[10px] text-slate-400">
+                      {new Date(n.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })}
+                    </span>
+                  )}
+                </div>
+                <p className="font-bold text-slate-800">{n.title}</p>
+                <p className="text-slate-600 mt-0.5 leading-snug">{n.message}</p>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
 
   // Auto-close menus on route navigation
   useEffect(() => {
@@ -102,33 +174,14 @@ export default function Navbar() {
             {user ? (
               <div className="flex items-center gap-3">
                 <div className="relative">
-                  <button onClick={() => setShowNotifs(!showNotifs)} className="p-2 rounded-xl text-slate-600 hover:bg-slate-100 relative">
+                  <button onClick={toggleNotifications} className="p-2 rounded-xl text-slate-600 hover:bg-slate-100 relative cursor-pointer" aria-label="Notifications">
                     <Bell className="w-5 h-5" />
                     {unreadCount > 0 && (
                       <span className="absolute top-1 right-1 w-4 h-4 bg-rose-500 text-white rounded-full text-[10px] font-extrabold flex items-center justify-center animate-pulse">{unreadCount}</span>
                     )}
                   </button>
 
-                  {showNotifs && (
-                    <div className="absolute right-0 mt-2 w-80 bg-white rounded-2xl shadow-xl border border-slate-200 p-3 z-50">
-                      <div className="flex items-center justify-between pb-2 border-b border-slate-100 mb-2">
-                        <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Notifications</span>
-                        <span className="text-xs text-emerald-600 font-semibold">{unreadCount} unread</span>
-                      </div>
-                      <div className="max-h-72 overflow-y-auto space-y-2">
-                        {notifications.length === 0 ? (
-                          <p className="text-xs text-slate-400 py-4 text-center">No notifications yet.</p>
-                        ) : (
-                          notifications.slice(0, 8).map((n) => (
-                            <div key={n._id || n.id} onClick={() => { markAsRead(n._id || n.id); if (n.link) navigate(n.link); setShowNotifs(false); }} className={`p-2.5 rounded-xl cursor-pointer text-xs ${n.isRead ? 'bg-slate-50 hover:bg-slate-100' : 'bg-emerald-50/70 border border-emerald-100'}`}>
-                              <p className="font-bold text-slate-800">{n.title}</p>
-                              <p className="text-slate-600 mt-0.5">{n.message}</p>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    </div>
-                  )}
+                  {showNotifs && renderNotifDropdown('w-80')}
                 </div>
 
                 <Link to={getDashboardLink()} className="px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm transition-all">
@@ -170,7 +223,7 @@ export default function Navbar() {
             {user && (
               <div className="relative">
                 <button
-                  onClick={() => setShowNotifs(!showNotifs)}
+                  onClick={toggleNotifications}
                   className="p-2 rounded-xl text-slate-600 hover:bg-slate-100 relative"
                   aria-label="Notifications"
                 >
@@ -182,26 +235,7 @@ export default function Navbar() {
                   )}
                 </button>
 
-                {showNotifs && (
-                  <div className="absolute right-0 mt-2 w-72 bg-white rounded-2xl shadow-xl border border-slate-200 p-3 z-50">
-                    <div className="flex items-center justify-between pb-2 border-b border-slate-100 mb-2">
-                      <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Notifications</span>
-                      <span className="text-xs text-emerald-600 font-semibold">{unreadCount} unread</span>
-                    </div>
-                    <div className="max-h-60 overflow-y-auto space-y-2">
-                      {notifications.length === 0 ? (
-                        <p className="text-xs text-slate-400 py-3 text-center">No notifications yet.</p>
-                      ) : (
-                        notifications.slice(0, 6).map((n) => (
-                          <div key={n._id || n.id} onClick={() => { markAsRead(n._id || n.id); if (n.link) navigate(n.link); setShowNotifs(false); }} className={`p-2 rounded-xl cursor-pointer text-xs ${n.isRead ? 'bg-slate-50' : 'bg-emerald-50/70 border border-emerald-100'}`}>
-                            <p className="font-bold text-slate-800">{n.title}</p>
-                            <p className="text-slate-600 mt-0.5">{n.message}</p>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                )}
+                {showNotifs && renderNotifDropdown('w-72')}
               </div>
             )}
 

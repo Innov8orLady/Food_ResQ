@@ -93,19 +93,34 @@ export const createListing = async (req, res, next) => {
       "metrics.donationsCount": currentCount + 1
     });
 
-    // If High/Critical Urgency, notify nearby recipients
-    if (riskAnalysis.urgency === "URGENT" || riskAnalysis.urgency === "IMMEDIATE") {
-      const allRecipients = await User.find({ role: "recipient" });
-      for (const rec of allRecipients) {
-        await Notification.create({
-          userId: rec._id || rec.id,
-          title: `Urgent Food Rescue Alert: ${foodName}`,
-          message: `${quantity} ${unit || "meals"} at ${donor.organizationName} needs rapid collection within ${riskAnalysis.remainingSafeHours} hours.`,
-          type: "expiry",
-          link: `/recipient/food/${listing._id}`
-        });
-      }
-    }
+    const listingId = String(listing._id || listing.id);
+    const donorId = String(donor._id || donor.id);
+    const isUrgent = riskAnalysis.urgency === "URGENT" || riskAnalysis.urgency === "IMMEDIATE";
+
+    // Notify Donor that their food listing is live
+    await Notification.create({
+      userId: donorId,
+      title: `Available Listing Live: ${foodName}`,
+      message: `${quantity} ${unit || "meals/packets"} posted in ${listingLocation.city}. Nearby recipients have been notified.`,
+      type: "food",
+      link: `/donor/listings/${listingId}`,
+      refKey: `donor_avail_${listingId}`
+    });
+
+    // Notify ALL Recipients about newly available food (both normal & urgent)
+    const allRecipients = await User.find({ role: "recipient" });
+    await Promise.allSettled(
+      allRecipients.map((rec) =>
+        Notification.create({
+          userId: String(rec._id || rec.id),
+          title: isUrgent ? `Urgent Food Available: ${foodName}` : `New Food Available: ${foodName}`,
+          message: `${quantity} ${unit || "meals/packets"} from ${donor.organizationName || donor.name} (${listingLocation.city}) is ready to claim (~${riskAnalysis.remainingSafeHours}h safe window).`,
+          type: isUrgent ? "expiry" : "food",
+          link: `/recipient/food/${listingId}`,
+          refKey: `avail_${listingId}`
+        })
+      )
+    );
 
     res.status(201).json({
       success: true,

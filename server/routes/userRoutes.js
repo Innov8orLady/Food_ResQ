@@ -5,6 +5,7 @@ import {
   toggleUserVerification,
   getNotifications,
   markNotificationRead,
+  markAllNotificationsRead,
   changePassword,
   purgeDemoData,
   adminResetUserPassword
@@ -20,6 +21,7 @@ router.put("/change-password", protect, changePassword);
 router.put("/:id/verify", protect, authorize("admin"), toggleUserVerification);
 router.put("/:id/reset-password", protect, authorize("admin"), adminResetUserPassword);
 router.get("/notifications", protect, getNotifications);
+router.put("/notifications/read-all", protect, markAllNotificationsRead);
 router.put("/notifications/:id/read", protect, markNotificationRead);
 
 export default router;

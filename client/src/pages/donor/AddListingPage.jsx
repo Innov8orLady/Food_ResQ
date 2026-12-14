@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import RiskBadge from '../../components/RiskBadge';
+import { useNotifications } from '../../context/NotificationContext';
 import {
   UtensilsCrossed, Sparkles, AlertCircle, Clock, ShieldAlert,
   CheckCircle2, UploadCloud, Image as ImageIcon, X, Check,
@@ -44,6 +45,7 @@ const SAMPLE_IMAGES = [
 
 export default function AddListingPage() {
   const navigate = useNavigate();
+  const { refresh: refreshNotifications } = useNotifications();
   const fileInputRef = useRef(null);
   
   const [loading, setLoading] = useState(false);
@@ -302,6 +304,7 @@ export default function AddListingPage() {
         aiRecognition: aiVision || undefined
       });
       if (res.data?.success) {
+        refreshNotifications();
         navigate('/donor/listings');
       }
     } catch (err) {

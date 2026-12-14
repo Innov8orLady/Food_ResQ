@@ -51,22 +51,26 @@ export const createClaim = async (req, res, next) => {
       pickupNotes: pickupNotes || "Standard collection vehicle."
     });
 
-    // Notify Donor
+    const claimId = String(claim._id || claim.id);
+
+    // Notify Donor about claimed food
     await Notification.create({
-      userId: listing.donorId,
-      title: "New Surplus Claim Received!",
-      message: `${recipient.organizationName || recipient.name} has claimed ${requestedQty} ${listing.unit} of ${listing.foodName}.`,
+      userId: String(listing.donorId),
+      title: `Food Claimed: ${listing.foodName}`,
+      message: `${recipient.organizationName || recipient.name} claimed ${requestedQty} ${listing.unit} of ${listing.foodName}.`,
       type: "claim",
-      link: "/donor/claims"
+      link: "/donor/claims",
+      refKey: `donor_claim_${claimId}`
     });
 
-    // Notify Recipient
+    // Notify Recipient about their confirmed claim
     await Notification.create({
-      userId: recipient._id || recipient.id,
-      title: "Claim Confirmed!",
-      message: `You successfully claimed ${requestedQty} ${listing.unit} of ${listing.foodName} from ${listing.donorOrg}.`,
-      type: "confirmation",
-      link: "/recipient/claims"
+      userId: String(recipient._id || recipient.id),
+      title: `Claim Confirmed: ${listing.foodName}`,
+      message: `You claimed ${requestedQty} ${listing.unit} of ${listing.foodName} from ${listing.donorOrg || listing.donorName}.`,
+      type: "claim",
+      link: "/recipient/claims",
+      refKey: `rec_claim_${claimId}`
     });
 
     res.status(201).json({
@@ -185,13 +189,22 @@ export const updateClaimStatus = async (req, res, next) => {
         pickupNotes: pickupNotes || "Pickup scheduled and confirmed."
       });
 
-      // Send notifications
+      // Send notifications to recipient and donor
       await Notification.create({
-        userId: claim.recipientId,
+        userId: String(claim.recipientId),
         title: "Pickup Confirmed by Donor",
         message: `Pickup confirmed for ${listing?.foodName || "food surplus"}.`,
         type: "pickup",
-        link: "/recipient/pickups"
+        link: "/recipient/pickups",
+        refKey: `pickup_rec_${String(claim._id || claim.id)}`
+      });
+      await Notification.create({
+        userId: String(claim.donorId),
+        title: "Pickup Scheduled",
+        message: `Scheduled pickup for ${listing?.foodName || "food surplus"} with ${claim.recipientOrg || claim.recipientName}.`,
+        type: "pickup",
+        link: "/donor/claims",
+        refKey: `pickup_donor_${String(claim._id || claim.id)}`
       });
     } else if (status === "COMPLETED") {
       await FoodListing.findByIdAndUpdate(claim.listingId, { status: "COMPLETED" });
@@ -221,19 +234,21 @@ export const updateClaimStatus = async (req, res, next) => {
       }
 
       await Notification.create({
-        userId: claim.donorId,
-        title: "Rescue Mission Completed! ??",
+        userId: String(claim.donorId),
+        title: "Rescue Mission Completed!",
         message: `Successfully completed handover of ${quantityRescued} meals to ${claim.recipientOrg}. You saved ${wasteKg}kg of food!`,
         type: "confirmation",
-        link: "/donor/history"
+        link: "/donor/history",
+        refKey: `comp_donor_${String(claim._id || claim.id)}`
       });
 
       await Notification.create({
-        userId: claim.recipientId,
-        title: "Rescue Handover Complete! ??",
+        userId: String(claim.recipientId),
+        title: "Rescue Handover Complete!",
         message: `Received ${quantityRescued} meals from ${listing?.donorOrg || "Donor"}. Impact credited to your profile.`,
         type: "confirmation",
-        link: "/recipient/history"
+        link: "/recipient/history",
+        refKey: `comp_rec_${String(claim._id || claim.id)}`
       });
     } else if (status === "CANCELLED") {
       // Revert listing to AVAILABLE
@@ -244,11 +259,12 @@ export const updateClaimStatus = async (req, res, next) => {
       });
 
       await Notification.create({
-        userId: claim.donorId,
+        userId: String(claim.donorId),
         title: "Claim Cancelled",
         message: `Claim for ${listing?.foodName || "listing"} was cancelled. Food is once again AVAILABLE on the map.`,
         type: "system",
-        link: "/donor/listings"
+        link: "/donor/listings",
+        refKey: `cancel_donor_${String(claim._id || claim.id)}_${Date.now()}`
       });
     }
 

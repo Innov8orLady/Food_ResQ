@@ -3,6 +3,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import api from '../../services/api';
 import StatusBadge from '../../components/StatusBadge';
 import RiskBadge from '../../components/RiskBadge';
+import { useNotifications } from '../../context/NotificationContext';
 import {
   ArrowLeft, Clock, MapPin, Package, ShieldAlert, Sparkles, CheckCircle2, Phone, AlertCircle
 } from 'lucide-react';
@@ -10,6 +11,7 @@ import {
 export default function FoodDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { refresh: refreshNotifications } = useNotifications();
   const [listing, setListing] = useState(null);
   const [loading, setLoading] = useState(true);
   const [claiming, setClaiming] = useState(false);
@@ -45,6 +47,7 @@ export default function FoodDetailPage() {
         pickupNotes
       });
       if (res.data.success) {
+        refreshNotifications();
         navigate('/recipient/claims');
       }
     } catch (err) {
