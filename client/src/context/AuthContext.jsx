@@ -9,15 +9,19 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     const initAuth = async () => {
-      const token = localStorage.getItem('foodresq_token');
-      const savedUser = localStorage.getItem('foodresq_user');
+      // Clear any persistent localStorage session so reopening the site always starts logged out
+      localStorage.removeItem('foodresq_token');
+      localStorage.removeItem('foodresq_user');
+
+      const token = sessionStorage.getItem('foodresq_token');
+      const savedUser = sessionStorage.getItem('foodresq_user');
       if (token && savedUser) {
         try {
           setUser(JSON.parse(savedUser));
           const res = await api.get('/auth/me');
           if (res.data.success) {
             setUser(res.data.user);
-            localStorage.setItem('foodresq_user', JSON.stringify(res.data.user));
+            sessionStorage.setItem('foodresq_user', JSON.stringify(res.data.user));
           }
         } catch (err) {
           console.warn('Session expired', err);
@@ -35,8 +39,8 @@ export const AuthProvider = ({ children }) => {
       const cleanPassword = (password || '').trim();
       const res = await api.post('/auth/login', { email: cleanEmail, password: cleanPassword });
       if (res.data.success) {
-        localStorage.setItem('foodresq_token', res.data.token);
-        localStorage.setItem('foodresq_user', JSON.stringify(res.data.user));
+        sessionStorage.setItem('foodresq_token', res.data.token);
+        sessionStorage.setItem('foodresq_user', JSON.stringify(res.data.user));
         setUser(res.data.user);
         return res.data;
       }
@@ -61,8 +65,8 @@ export const AuthProvider = ({ children }) => {
       };
       const res = await api.post('/auth/register', sanitized);
       if (res.data.success) {
-        localStorage.setItem('foodresq_token', res.data.token);
-        localStorage.setItem('foodresq_user', JSON.stringify(res.data.user));
+        sessionStorage.setItem('foodresq_token', res.data.token);
+        sessionStorage.setItem('foodresq_user', JSON.stringify(res.data.user));
         setUser(res.data.user);
         return res.data;
       }
@@ -132,8 +136,8 @@ export const AuthProvider = ({ children }) => {
     try {
       const res = await api.post('/auth/demo-login', { role });
       if (res.data.success) {
-        localStorage.setItem('foodresq_token', res.data.token);
-        localStorage.setItem('foodresq_user', JSON.stringify(res.data.user));
+        sessionStorage.setItem('foodresq_token', res.data.token);
+        sessionStorage.setItem('foodresq_user', JSON.stringify(res.data.user));
         setUser(res.data.user);
         return res.data;
       }
@@ -149,8 +153,8 @@ export const AuthProvider = ({ children }) => {
       const cleanPassword = (password || '').trim();
       const res = await api.post('/auth/admin-login', { email: cleanEmail, password: cleanPassword, securityCode });
       if (res.data.success) {
-        localStorage.setItem('foodresq_token', res.data.token);
-        localStorage.setItem('foodresq_user', JSON.stringify(res.data.user));
+        sessionStorage.setItem('foodresq_token', res.data.token);
+        sessionStorage.setItem('foodresq_user', JSON.stringify(res.data.user));
         setUser(res.data.user);
         return res.data;
       }
@@ -178,12 +182,14 @@ export const AuthProvider = ({ children }) => {
 
   const updateUser = (updated) => {
     setUser(updated);
-    localStorage.setItem('foodresq_user', JSON.stringify(updated));
+    sessionStorage.setItem('foodresq_user', JSON.stringify(updated));
   };
 
   const logout = () => {
     localStorage.removeItem('foodresq_token');
     localStorage.removeItem('foodresq_user');
+    sessionStorage.removeItem('foodresq_token');
+    sessionStorage.removeItem('foodresq_user');
     setUser(null);
   };
 
