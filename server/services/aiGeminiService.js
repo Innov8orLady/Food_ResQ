@@ -1,16 +1,29 @@
 /**
  * Google Gemini AI Integration Service for FoodResQ
  * Powers AI-Module-1 (Vision Recognition), AI-Module-2 (Food Safety & Risk),
- * and AI-Module-4 (Waste & Demand Intelligence) with Google Gemini 3.6/Flash.
+ * and AI-Module-4 (Waste & Demand Intelligence).
  */
 
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 
-// Resilient priority chain of Google Gemini models
+// Fast, verified multimodal models ordered by speed & reliability
 const CANDIDATE_MODELS = [
-  "gemini-3.6-flash",
-  "gemini-flash-latest"
+  "gemini-flash-lite-latest",
+  "gemini-3.1-flash-lite",
+  "gemini-3.1-flash-lite-preview",
+  "gemma-4-26b-a4b-it"
 ];
+
+const ALLOWED_CATEGORIES = [
+  "Cooked Meals",
+  "Bakery & Bread",
+  "Fresh Produce",
+  "Dairy Products",
+  "Packaged Foods",
+  "Beverages"
+];
+
+const ALLOWED_DIETARY = ["Vegetarian", "Non-Vegetarian", "Vegan"];
 
 function getApiKey() {
   return (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim() || null;
@@ -21,14 +34,12 @@ function getApiKey() {
  */
 function extractJson(text) {
   if (!text) return null;
-  // Try extracting from markdown code block ```json ... ```
   const codeBlockMatch = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
   if (codeBlockMatch) {
     try {
       return JSON.parse(codeBlockMatch[1]);
     } catch (e) {}
   }
-  // Try finding first { and last }
   const firstBrace = text.indexOf("{");
   const lastBrace = text.lastIndexOf("}");
   if (firstBrace !== -1 && lastBrace > firstBrace) {
@@ -40,7 +51,7 @@ function extractJson(text) {
 }
 
 /**
- * Helper to call Google Generative AI with automatic retry and model fallback
+ * Helper to call Google Generative AI with fast failover across candidate models
  */
 async function callGeminiApi(contents, systemInstruction = "") {
   const apiKey = getApiKey();
@@ -48,56 +59,67 @@ async function callGeminiApi(contents, systemInstruction = "") {
 
   for (const model of CANDIDATE_MODELS) {
     const url = `${GEMINI_BASE_URL}/${model}:generateContent?key=${apiKey}`;
+    const isGemini = model.startsWith("gemini-");
 
+    const generationConfig = {
+      temperature: 0.15,
+      topP: 0.8
+    };
+
+    if (isGemini) {
+      generationConfig.responseMimeType = "application/json";
+    }
+    if (model.startsWith("gemini-3.1-")) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
+    let requestContents = contents;
     const body = {
-      contents,
-      generationConfig: {
-        temperature: 0.2,
-        topP: 0.8,
-        responseMimeType: "application/json"
-      }
+      contents: requestContents,
+      generationConfig
     };
 
     if (systemInstruction) {
-      body.systemInstruction = { parts: [{ text: systemInstruction }] };
+      if (isGemini) {
+        body.systemInstruction = { parts: [{ text: systemInstruction }] };
+      } else {
+        // Gemma models accept instructions inside the user turn
+        const firstUserParts = contents?.[0]?.parts || [];
+        requestContents = [
+          {
+            role: "user",
+            parts: [{ text: `${systemInstruction}\n\n` }, ...firstUserParts]
+          }
+        ];
+        body.contents = requestContents;
+      }
     }
 
-    // Try up to 2 attempts per model (handles brief 503 spikes)
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        const response = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(20000)
-        });
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(9000)
+      });
 
-        if (!response.ok) {
-          if (response.status === 503 && attempt === 1) {
-            await new Promise((r) => setTimeout(r, 1200));
-            continue;
-          }
-          break; // Try next model candidate
-        }
-
-        const json = await response.json();
-        const candidates = json.candidates;
-        if (!candidates || candidates.length === 0) break;
-
-        const rawText = candidates[0].content?.parts?.[0]?.text;
-        if (!rawText) break;
-
-        const parsed = extractJson(rawText);
-        if (parsed) {
-          return { data: parsed, modelUsed: model };
-        }
-      } catch (err) {
-        if (attempt === 1) {
-          await new Promise((r) => setTimeout(r, 1000));
-          continue;
-        }
-        console.warn(`[Gemini API] Request failed for model ${model}:`, err.message);
+      if (!response.ok) {
+        const errText = await response.text().catch(() => "");
+        console.warn(`[Gemini API] ${model} HTTP ${response.status}: ${errText.slice(0, 160)}`);
+        continue;
       }
+
+      const json = await response.json();
+      const parts = json.candidates?.[0]?.content?.parts || [];
+      const rawText = parts.map((p) => p.text || "").join("\n").trim();
+      if (!rawText) continue;
+
+      const parsed = extractJson(rawText);
+      if (parsed) {
+        return { data: parsed, modelUsed: model };
+      }
+    } catch (err) {
+      console.warn(`[Gemini API] ${model} failed:`, err.message);
     }
   }
 
@@ -111,36 +133,35 @@ export async function geminiRecognizeFood({ imageBase64, mimeType, imageName, fi
   const apiKey = getApiKey();
   if (!apiKey) return null;
 
-  const systemInstruction = `You are FoodResQ Vision AI, an expert food inspection, classification, and safety model.
-Analyze the food input and identify the exact food item, category, dietary classification, top candidate matches, and safe shelf life.
-Categories MUST be strictly one of:
-- "Cooked Meals"
-- "Bakery & Bread"
-- "Fresh Produce"
-- "Dairy Products"
-- "Packaged Foods"
-- "Beverages"
+  const systemInstruction = `You are FoodResQ Vision AI, an accurate food inspection and classification system.
+FIRST verify whether the input photograph actually depicts edible food, a prepared dish, baked goods, fresh produce, dairy, packaged food, or a beverage.
+- If the image does NOT show food (e.g. a person, selfie, face, laptop, electronics, animal, empty table, document, scenery, or blurry non-food object), you MUST set "isFood": false, "detectedItem": "No food detected in photo", "confidence": 0, "topCandidates": [], "tags": ["Non-Food Image"], and explain clearly what is visible instead.
+- If the image DOES show food, set "isFood": true and identify the exact dish/item accurately from what is visually shown.
 
-DietaryType MUST be strictly one of: "Vegetarian", "Non-Vegetarian", "Vegan".
+Allowed "category" values (MUST be exact):
+"Cooked Meals", "Bakery & Bread", "Fresh Produce", "Dairy Products", "Packaged Foods", "Beverages".
 
-Always respond strictly in JSON format with this exact schema:
+Allowed "dietaryType" values (MUST be exact):
+"Vegetarian", "Non-Vegetarian", "Vegan".
+
+Respond strictly in valid JSON with this exact schema:
 {
-  "detectedItem": "Specific dish name (e.g. 'Fresh Artisan White Bread' or 'North Indian Thali / Dal & Rice')",
+  "isFood": true or false,
+  "detectedItem": "Specific dish name (or 'No food detected in photo' if isFood is false)",
   "category": "one of the 6 categories above",
   "dietaryType": "Vegetarian | Non-Vegetarian | Vegan",
-  "confidence": number between 85 and 99,
+  "confidence": number 75-99 if isFood is true else 0,
   "topCandidates": [
-    { "name": "Primary Match", "category": "Category", "confidence": 96 },
-    { "name": "Alternative Match", "category": "Category", "confidence": 88 }
+    { "name": "Primary Match", "category": "Category", "confidence": 95 },
+    { "name": "Alternative Match", "category": "Category", "confidence": 85 }
   ],
-  "tags": ["Array", "of", "4-6", "tags"],
-  "suggestedShelfLifeHours": number of hours fresh at room temperature,
-  "explanation": "Concise 1-2 sentence description highlighting visual freshness, texture, and nutritional components"
+  "tags": ["3 to 5 concise tags"],
+  "suggestedShelfLifeHours": number of hours safe at room temperature,
+  "explanation": "1-2 concise sentences describing the visible food and freshness (or why no food was detected)"
 }`;
 
   const parts = [];
 
-  // If image base64 data is present, send as multimodal visual input to Gemini Vision
   if (imageBase64 && imageBase64.length > 50) {
     let cleanBase64 = imageBase64;
     let detectedMime = mimeType || "image/jpeg";
@@ -159,7 +180,7 @@ Always respond strictly in JSON format with this exact schema:
       }
     });
     parts.push({
-      text: `Carefully inspect this food photograph. Accurately identify what food or dish is shown, classify its category, determine its dietary type, assess its freshness, and recommend shelf life.`
+      text: "Inspect this uploaded image carefully. First decide if it actually contains food (isFood). Only if it contains food, identify the exact dish, category, dietary type, freshness, and shelf life."
     });
   } else {
     parts.push({
@@ -176,20 +197,43 @@ Determine the most accurate food dish name, category, dietary classification, sh
   if (!resultObj || !resultObj.data) return null;
 
   const result = resultObj.data;
+  const isFood = result.isFood !== false;
+  const safeCategory = ALLOWED_CATEGORIES.includes(result.category) ? result.category : "Cooked Meals";
+  const safeDietary = ALLOWED_DIETARY.includes(result.dietaryType) ? result.dietaryType : "Vegetarian";
+
+  if (!isFood) {
+    return {
+      isFood: false,
+      detectedItem: result.detectedItem || "No food detected in photo",
+      category: safeCategory,
+      dietaryType: safeDietary,
+      confidence: 0,
+      topCandidates: [],
+      tags: Array.isArray(result.tags) && result.tags.length > 0 ? result.tags : ["Non-Food Image"],
+      suggestedShelfLifeHours: 0,
+      isDemo: false,
+      modelArchitecture: `Google Gemini AI (${resultObj.modelUsed})`,
+      explanation: result.explanation || "The uploaded image does not appear to contain food. Please upload a clear photograph of the surplus food item."
+    };
+  }
+
   const detectedItem = result.detectedItem || result.name || result.foodName || "Surplus Meal";
+  const confidence = Math.min(99, Math.max(50, Math.round(Number(result.confidence) || 92)));
+
   return {
+    isFood: true,
     detectedItem,
-    category: result.category || "Cooked Meals",
-    dietaryType: result.dietaryType || "Vegetarian",
-    confidence: Number(result.confidence) || 96,
+    category: safeCategory,
+    dietaryType: safeDietary,
+    confidence,
     topCandidates: Array.isArray(result.topCandidates) && result.topCandidates.length > 0
-      ? result.topCandidates
-      : [{ name: detectedItem, category: result.category || "Cooked Meals", confidence: Number(result.confidence) || 96 }],
+      ? result.topCandidates.slice(0, 3)
+      : [{ name: detectedItem, category: safeCategory, confidence }],
     tags: Array.isArray(result.tags) ? result.tags : ["Food Rescue", "AI Verified"],
     suggestedShelfLifeHours: Number(result.suggestedShelfLifeHours) || 6,
     isDemo: false,
     modelArchitecture: `Google Gemini AI (${resultObj.modelUsed})`,
-    explanation: result.explanation || `Google Gemini analyzed the food features with high precision.`
+    explanation: result.explanation || `Google Gemini analyzed the food features with ${confidence}% confidence.`
   };
 }
 

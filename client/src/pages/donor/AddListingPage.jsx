@@ -82,9 +82,9 @@ export default function AddListingPage() {
   // Dynamic AI Recognition Suggestion (Module 1)
   const [aiVision, setAiVision] = useState(null);
 
-  // Recalculate AI Risk whenever relevant inputs change
+  // Recalculate AI Risk whenever relevant inputs change (debounced)
   useEffect(() => {
-    const calculateRisk = async () => {
+    const timer = setTimeout(async () => {
       try {
         const res = await api.post('/ai/risk-prediction', {
           foodName: form.foodName,
@@ -100,54 +100,66 @@ export default function AddListingPage() {
       } catch (err) {
         // silent fallback
       }
-    };
-    calculateRisk();
+    }, 350);
+    return () => clearTimeout(timer);
   }, [form.foodName, form.category, form.preparationTime, form.storageCondition, form.packagingType, form.dietaryType]);
+
+  // Resize & compress uploaded image on canvas so Vision AI is fast (<4s) and fits serverless payload limits
+  const compressImageToDataUrl = (file, maxDim = 768, quality = 0.78) => {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onload = () => {
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            if (width >= height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        };
+        img.onerror = () => resolve(typeof ev.target?.result === 'string' ? ev.target.result : '');
+        img.src = ev.target?.result;
+      };
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    });
+  };
 
   // Process selected file (from file picker or drop)
   const processFile = async (file) => {
     if (!file) return;
 
-    // Show instant local preview
     const localUrl = URL.createObjectURL(file);
     setImagePreview(localUrl);
-
-    // Read base64 for Gemini Vision Multimodal AI
-    let b64 = '';
-    try {
-      b64 = await new Promise((resolve) => {
-        const reader = new FileReader();
-        reader.onloadend = () => resolve(reader.result || '');
-        reader.onerror = () => resolve('');
-        reader.readAsDataURL(file);
-      });
-      setImageBase64(b64);
-    } catch (readErr) {
-      console.warn('Failed to read image as base64', readErr);
-    }
-
-    // Upload to server
-    setUploadingImage(true);
+    setAiVision(null);
     setAiAnalyzing(true);
-    const formData = new FormData();
-    formData.append('image', file);
+    setUploadingImage(true);
 
     try {
-      const uploadRes = await api.post('/food/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
-      });
-      if (uploadRes.data?.success && typeof uploadRes.data?.imageUrl === 'string') {
-        const serverUrl = uploadRes.data.imageUrl;
-        setForm(prev => ({ ...prev, image: serverUrl }));
-        await triggerAiRecognition(file.name, serverUrl, b64, file.type);
+      const compressedDataUrl = await compressImageToDataUrl(file);
+      setImageBase64(compressedDataUrl);
+      if (compressedDataUrl) {
+        setImagePreview(compressedDataUrl);
+        setForm(prev => ({ ...prev, image: compressedDataUrl }));
       } else {
         setForm(prev => ({ ...prev, image: localUrl }));
-        await triggerAiRecognition(file.name, localUrl, b64, file.type);
       }
+
+      // Run AI Vision directly with the compressed JPEG base64 (no slow disk upload dependency)
+      await triggerAiRecognition(file.name, compressedDataUrl || localUrl, compressedDataUrl, 'image/jpeg');
     } catch (err) {
-      console.warn('Server upload failed, using local preview for demo', err);
-      setForm(prev => ({ ...prev, image: localUrl }));
-      await triggerAiRecognition(file.name, localUrl, b64, file.type);
+      console.warn('Image processing failed:', err);
     } finally {
       setUploadingImage(false);
       setAiAnalyzing(false);
@@ -200,7 +212,7 @@ export default function AddListingPage() {
     try {
       const res = await api.post('/ai/food-recognition', {
         textHint: textHint || form.foodName || '',
-        imageName: imageToAnalyze || '',
+        imageName: imageToAnalyze?.startsWith('data:') ? '' : (imageToAnalyze || ''),
         filename: textHint || '',
         imageBase64: b64Data || '',
         mimeType: mimeOverride || 'image/jpeg'
@@ -208,12 +220,14 @@ export default function AddListingPage() {
       if (res.data?.success) {
         const v = res.data.result;
         setAiVision(v);
-        setForm(prev => ({
-          ...prev,
-          foodName: v.detectedItem || prev.foodName,
-          category: v.category || prev.category,
-          dietaryType: v.dietaryType || prev.dietaryType
-        }));
+        if (v && v.isFood !== false && !v.isFallback && v.detectedItem) {
+          setForm(prev => ({
+            ...prev,
+            foodName: v.detectedItem || prev.foodName,
+            category: v.category || prev.category,
+            dietaryType: v.dietaryType || prev.dietaryType
+          }));
+        }
       }
     } catch (e) {
       console.error('AI recognition error:', e);
@@ -222,7 +236,7 @@ export default function AddListingPage() {
     }
   };
 
-  // Select a preset sample image (optional quick test template)
+  // Select a preset sample image (instant, no external AI roundtrip needed)
   const selectSampleImage = (sample) => {
     setImagePreview(sample.url);
     setImageBase64('');
@@ -233,7 +247,16 @@ export default function AddListingPage() {
       category: sample.category,
       dietaryType: sample.dietary
     }));
-    triggerAiRecognition(sample.name, sample.url, '', 'image/jpeg');
+    setAiVision({
+      isFood: true,
+      detectedItem: sample.name,
+      category: sample.category,
+      dietaryType: sample.dietary,
+      confidence: 96,
+      tags: [sample.category, sample.dietary, 'Quick Template'],
+      modelArchitecture: 'Sample Preset Template',
+      explanation: `Applied quick sample template for ${sample.name}.`
+    });
   };
 
   // Reset entire form
@@ -274,7 +297,10 @@ export default function AddListingPage() {
 
     setLoading(true);
     try {
-      const res = await api.post('/food', form);
+      const res = await api.post('/food', {
+        ...form,
+        aiRecognition: aiVision || undefined
+      });
       if (res.data?.success) {
         navigate('/donor/listings');
       }
@@ -457,7 +483,26 @@ export default function AddListingPage() {
             )}
 
             {/* AI Module 1 Analysis Feedback Card */}
-            {aiVision && (
+            {aiVision && (aiVision.isFood === false || aiVision.isFallback) ? (
+              <div className={`p-4 rounded-xl border text-xs space-y-2 animate-fadeIn ${
+                aiVision.isFood === false
+                  ? 'bg-rose-50/80 border-rose-200 text-rose-950'
+                  : 'bg-amber-50/80 border-amber-200 text-amber-950'
+              }`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold flex items-center gap-1.5 text-xs">
+                    <AlertCircle className={`w-4 h-4 ${aiVision.isFood === false ? 'text-rose-600' : 'text-amber-600'}`} />
+                    {aiVision.isFood === false ? 'No Food Detected in Photo' : 'Could Not Auto-Identify Image'}
+                  </span>
+                  {aiVision.modelArchitecture && (
+                    <span className="font-bold text-[10px] text-slate-700 bg-white/80 border border-slate-200 px-2 py-0.5 rounded-full">
+                      {aiVision.modelArchitecture.includes('Gemini') ? '⚡ Google Gemini Vision' : 'Vision Engine'}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] leading-relaxed opacity-90">{aiVision.explanation}</p>
+              </div>
+            ) : aiVision && (
               <div className="p-4 bg-emerald-50/70 rounded-xl border border-emerald-200/90 text-xs space-y-2.5 animate-fadeIn">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <span className="font-bold text-emerald-950 flex items-center gap-1.5 text-xs">
@@ -466,7 +511,7 @@ export default function AddListingPage() {
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {aiVision.modelArchitecture && (
                       <span className="font-bold text-[10px] text-indigo-700 bg-indigo-100/70 border border-indigo-200 px-2 py-0.5 rounded-full">
-                        {aiVision.modelArchitecture.includes('Gemini') ? '⚡ Google Gemini 1.5 Flash' : 'Vision Engine'}
+                        {aiVision.modelArchitecture.includes('Gemini') ? '⚡ Google Gemini Vision' : aiVision.modelArchitecture}
                       </span>
                     )}
                     <span className="font-extrabold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full text-[11px]">

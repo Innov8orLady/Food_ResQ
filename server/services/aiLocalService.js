@@ -8,8 +8,11 @@ const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
  * Check if external Python AI service is reachable
  */
 async function callPythonAi(endpoint, data) {
+  if (process.env.VERCEL || !process.env.AI_SERVICE_URL) {
+    return { success: false, error: "Python AI service disabled in serverless mode" };
+  }
   try {
-    const res = await axios.post(`${AI_SERVICE_URL}${endpoint}`, data, { timeout: 6000 });
+    const res = await axios.post(`${AI_SERVICE_URL}${endpoint}`, data, { timeout: 1500 });
     return { success: true, data: res.data };
   } catch (err) {
     return { success: false, error: err.message };
@@ -41,37 +44,48 @@ export async function recognizeFood({ imageName = "", filename = "", textHint = 
     console.warn("[Food Recognition] Gemini fallback:", gErr.message);
   }
 
-  // 2. Try Python FastAPI microservice next
+  // 2. Try Python FastAPI microservice next (if configured locally)
   const pythonRes = await callPythonAi("/api/ai/food-recognition", { imageName, filename, textHint });
   if (pythonRes.success) return pythonRes.data;
 
-  // Local Rule-Based / Computer Vision Emulation Module
+  // 3. Keyword-only fallback (only if explicit food keywords exist in hint or filename — never guess blindly on raw photos)
   const query = `${imageName} ${filename} ${textHint}`.toLowerCase();
   let matched = null;
-  let confidence = 0.92;
 
   for (const item of FOOD_CATALOG) {
     if (item.keywords.some(k => query.includes(k))) {
       matched = item;
-      confidence = 0.94 + (Math.random() * 0.04);
       break;
     }
   }
 
-  if (!matched) {
-    matched = (query.includes("pizza") || query.includes("slice") || query.includes("crust")) ? FOOD_CATALOG[0] : FOOD_CATALOG[1];
+  if (matched) {
+    return {
+      isFood: true,
+      detectedItem: matched.name,
+      category: matched.category,
+      dietaryType: matched.dietary,
+      confidence: 88,
+      tags: matched.tags,
+      suggestedShelfLifeHours: matched.baseShelfLifeHours,
+      isDemo: true,
+      modelArchitecture: "Keyword Classification Engine",
+      explanation: `Matched '${matched.name}' from provided food description keywords.`
+    };
   }
 
   return {
-    detectedItem: matched.name,
-    category: matched.category,
-    dietaryType: matched.dietary,
-    confidence: Math.round(confidence * 100),
-    tags: matched.tags,
-    suggestedShelfLifeHours: matched.baseShelfLifeHours,
+    isFood: null,
+    isFallback: true,
+    detectedItem: "",
+    category: "Cooked Meals",
+    dietaryType: "Vegetarian",
+    confidence: 0,
+    tags: [],
+    suggestedShelfLifeHours: 5,
     isDemo: true,
-    modelArchitecture: "MobileNetV3 / Vision-Transformer (Demo Heuristics Fallback)",
-    explanation: `AI detected visual patterns characteristic of ${matched.name} with ${Math.round(confidence * 100)}% confidence score.`
+    modelArchitecture: "Local Fallback (AI Unavailable)",
+    explanation: "Could not automatically identify the food in this image. Please upload a clearer food photo or fill in the food name and category manually."
   };
 }
 
@@ -84,21 +98,24 @@ export async function predictRisk({
   preparationTime,
   storageCondition = "Room Temperature",
   packagingType = "Sealed Food Containers",
-  dietaryType = "Vegetarian"
+  dietaryType = "Vegetarian",
+  useAi = false
 }) {
-  // 1. Try Google Gemini AI risk prediction if API key configured
-  try {
-    const geminiRes = await geminiPredictRisk({
-      foodName,
-      category,
-      preparationTime,
-      storageCondition,
-      packagingType,
-      dietaryType
-    });
-    if (geminiRes) return geminiRes;
-  } catch (gErr) {
-    console.warn("[Risk Prediction] Gemini fallback:", gErr.message);
+  // 1. Optional Google Gemini AI risk prediction (only when explicitly requested, to keep interactive edits instant & save quota)
+  if (useAi) {
+    try {
+      const geminiRes = await geminiPredictRisk({
+        foodName,
+        category,
+        preparationTime,
+        storageCondition,
+        packagingType,
+        dietaryType
+      });
+      if (geminiRes) return geminiRes;
+    } catch (gErr) {
+      console.warn("[Risk Prediction] Gemini fallback:", gErr.message);
+    }
   }
 
   // 2. Try Python microservice next
